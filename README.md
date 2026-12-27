@@ -120,20 +120,19 @@ Details: [`FASTAPI_MIGRATION.md`](docs/FASTAPI_MIGRATION.md)
 
 ## Screenshots
 
-<!-- Save each image in docs/screenshots/ (sample data only), then replace its
-     "Coming soon" cell, e.g. ![Admin dashboard](docs/screenshots/admin-dashboard.png) -->
+All names and figures are sample data from the mock app.
 
 | Admin dashboard | Order details |
 |:---:|:---:|
-| _Coming soon_ | _Coming soon_ |
+| ![Admin dashboard with sales, profit, oil output and stock](docs/screenshots/admin-dashboard.png) | ![Order details with GST breakdown and payment verification](docs/screenshots/order-details.png) |
 
-| GST invoice (PDF) | Reports |
+| GST invoice | Reports |
 |:---:|:---:|
-| _Coming soon_ | _Coming soon_ |
+| ![Issued GST invoice with CGST and SGST](docs/screenshots/gst-invoice.png) | ![Reports page with production and monthly profit](docs/screenshots/reports.png) |
 
 | Payroll | Buyer portal |
 |:---:|:---:|
-| _Coming soon_ | _Coming soon_ |
+| ![Payroll with salary advances to review](docs/screenshots/payroll.png) | ![Buyer portal with order status and today's rates](docs/screenshots/buyer-portal.png) |
 
 ## Run it locally
 
