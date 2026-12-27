@@ -95,8 +95,9 @@ A later audit hardened this further, with a failing test written before each fix
 - **Payments:** a bank reference reused on another order needs a confirmed reason, and
   an order cancelled before its payment was checked can still be settled.
 
-The races were also run with parallel requests on a local PostgreSQL 17, before and
-after the fixes. That check is separate from the automated tests.
+Parallel requests on a local PostgreSQL 17 confirm it. Rounds that ended with negative
+stock or without an Admin fell from 100 of 100 to 0 of 100 when the requests were forced
+to overlap ([results and limits](docs/RACE_RESULTS.md)).
 
 Code: [`invoice_numbering.py`](backend_py/app/invoice_numbering.py),
 [`bookings.py`](backend_py/app/routers/bookings.py),
@@ -211,9 +212,13 @@ From `backend_py`:
 ```
 
 The tests need no database or secrets: every real connection is blocked and they
-run on in-memory SQLite. That means PostgreSQL's locking under real simultaneous
-use is not covered by them. GitHub Actions runs the suite on every push and pull
+run on in-memory SQLite. GitHub Actions runs the suite on every push and pull
 request to `main`.
+
+SQLite can't test PostgreSQL's locking under real simultaneous use. Four more tests
+in `tests/test_race_postgres.py` do that on a local PostgreSQL server; without
+`RACE_TEST_DATABASE_URL` they are skipped, also in GitHub Actions
+([how to run them](docs/RACE_RESULTS.md#run-it-again)).
 
 Frontend checks, from `web`: `npm run build` and `npm run lint`.
 
