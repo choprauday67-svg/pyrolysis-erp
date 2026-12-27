@@ -223,7 +223,12 @@ function UserSheet({ target, self, onClose, onSaved }: { target: UserRow | "new"
     setSaving(true);
     try {
       if (u) {
-        const body: Record<string, unknown> = { name: name.trim(), email: email.trim(), role, is_active: isActive };
+        // Only what was changed here: another Admin may have changed the rest since this form was opened.
+        const body: Record<string, unknown> = {};
+        if (name.trim() !== u.name) body.name = name.trim();
+        if (email.trim() !== u.email) body.email = email.trim();
+        if (role !== u.role) body.role = role;
+        if (isActive !== active(u)) body.is_active = isActive;
         if (password.trim()) body.password = password;
         await api(`/api/users/${u.id}`, { method: "PUT", body });
         toast("User account updated");

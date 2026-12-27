@@ -5,7 +5,8 @@
  *   Buyer       submit payment for an own order (POST /:id/payment), download the GST invoice
  *   Accountant  verify / reject payment, order history, download the invoice
  *   Admin       the above (payment for an own order only), plus accept (issues the invoice), start processing,
- *               ship (deducts stock), complete, reject, cancel
+ *               ship (deducts stock), complete, reject, cancel, and for a closed order: record the refund, or
+ *               mark a payment that was never checked as not received
  *
  * The buttons mirror backend_py/app/routers/bookings.py; the server decides.
  * A 409 means the order changed meanwhile: the sheet reloads it.
@@ -27,10 +28,21 @@ import { ErrorState, Skeleton, useApi } from "./widgets";
 const BEFORE_SHIPPING = ["Pending Payment", "Pending Approval", "Accepted", "Processing"];
 const FINISHED = ["Completed", "Rejected", "Cancelled"];
 
+/** Closed before the payment the buyer reported was checked: refund it, or mark it as not received. */
+const closedUnchecked = (o: Booking) => (o.status === "Rejected" || o.status === "Cancelled") && o.payment_status === "Pending Verification";
+
 /** What the order is waiting for, from the point of view of the role looking at it. */
 function nextStep(o: Booking, role: string): { text: string; tone: "info" | "warn" | "ok" | "down" } | null {
   const buyer = role === "Buyer";
   const pay = o.payment_status ?? "";
+  if (closedUnchecked(o)) {
+    return {
+      tone: "down",
+      text: buyer
+        ? "This order was closed before your payment was checked. If the plant received it, it will be refunded."
+        : `Closed before the payment was checked. Look for ${o.payment_reference || "it"} in the ${o.payment_method === "Cash" ? "cash book" : "bank statement"}: record the refund if it arrived, or mark it as not received.`,
+    };
+  }
   if (o.status === "Rejected" || o.status === "Cancelled") {
     return {
       tone: "down",
@@ -72,6 +84,7 @@ const ACTION_LABEL: Record<string, string> = {
   reject: "Order rejected",
   cancel: "Order cancelled",
   refund: "Refund recorded",
+  payment_not_received: "Payment marked as not received",
 };
 
 function Row({ k, v }: { k: string; v: ReactNode }) {
@@ -121,15 +134,26 @@ export function OrderSheet({
     onChanged?.();
   };
 
-  const run = async (key: string, path: string, body?: unknown, method: "POST" | "PATCH" = "POST") => {
+  const run = async (key: string, path: string, body?: unknown, method: "POST" | "PATCH" = "POST"): Promise<boolean> => {
     setBusy(key);
     try {
       const r = await api<BookingActionResponse>(path, { method, body });
       toast(r.message || "Order updated");
-      if (r.booking?.refund_due && (key === "reject" || key === "cancel")) toast(`Order ${orderRef(r.booking)} was already paid: a refund is due to the buyer.`, "warn");
+      if (r.booking?.refund_due && r.booking.payment_status === "Paid" && (key === "reject" || key === "cancel")) toast(`Order ${orderRef(r.booking)} was already paid: a refund is due to the buyer.`, "warn");
       refresh();
       return true;
     } catch (err) {
+      if (err instanceof ApiError && (err.data as { duplicate_reference?: boolean } | null)?.duplicate_reference) {
+        const note = await confirm({
+          title: "This reference is on another order",
+          body: err.message,
+          confirmLabel: "Confirm payment",
+          danger: true,
+          reasonLabel: "Why is this correct? (kept in the order history)",
+        });
+        if (typeof note !== "string") return false;
+        return await run(key, path, { ...(body as object | undefined), confirm_duplicate: true, note }, method);
+      }
       toast(errText(err), "error");
       if (err instanceof ApiError && err.status === 409) refresh();
       return false;
@@ -158,7 +182,8 @@ export function OrderSheet({
   const canShip = admin && ["Accepted", "Processing"].includes(o.status) && pay === "Paid" && Boolean(o.invoice_id);
   const canComplete = admin && o.status === "Shipped";
   const canClose = admin && BEFORE_SHIPPING.includes(o.status);
-  const canRefund = admin && Boolean(o.refund_due);
+  const unchecked = closedUnchecked(o);
+  const canRefund = admin && (Boolean(o.refund_due) || unchecked);
   const step = nextStep(o, role);
 
   const verify = async () => {
@@ -210,7 +235,11 @@ export function OrderSheet({
       body: (
         <>
           {kind === "reject" ? "Use this when the plant can't fulfil the order." : "Use this when the buyer withdraws the order."}{" "}
-          {paid ? "It is already paid, so it will be marked for refund" : "It can't be reopened"}
+          {paid
+            ? "It is already paid, so it will be marked for refund"
+            : pay === "Pending Verification"
+              ? "The buyer has reported a payment that isn't checked yet: afterwards, refund it or mark it as not received"
+              : "It can't be reopened"}
           {o.invoice_id ? ` and its invoice ${invoiceNo ?? ""} is cancelled.` : "."}
         </>
       ),
@@ -236,6 +265,21 @@ export function OrderSheet({
       reasonLabel: "Refund UTR / reference",
     });
     if (typeof reference === "string") run("refund", `/api/bookings/${o.id}/refund`, { refund_reference: reference.trim() });
+  };
+
+  const notReceived = async () => {
+    const reason = await confirm({
+      title: `Payment of ${ref} not received?`,
+      body: (
+        <>
+          Confirm that <strong>{o.payment_reference || "the payment"}</strong> is not in the {o.payment_method === "Cash" ? "cash book" : "bank statement"}. No refund will be due. This can't be undone.
+        </>
+      ),
+      confirmLabel: "Mark not received",
+      danger: true,
+      reasonLabel: "What did you check? (kept in the order history)",
+    });
+    if (typeof reason === "string") run("not-received", `/api/bookings/${o.id}/payment-not-received`, { reason });
   };
 
   const working = busy !== null;
@@ -284,6 +328,12 @@ export function OrderSheet({
             Mark completed
           </Button>
         )}
+        {admin && unchecked && (
+          <Button variant="outline" onClick={notReceived} disabled={working} className="text-down">
+            {busy === "not-received" ? <Spinner /> : <CircleX aria-hidden />}
+            Not received
+          </Button>
+        )}
         {canRefund && (
           <Button onClick={recordRefund} disabled={working}>
             {busy === "refund" ? <Spinner /> : <CircleDollarSign aria-hidden />}
@@ -299,7 +349,7 @@ export function OrderSheet({
         <div className="flex flex-wrap items-center gap-2">
           <StatusBadge status={o.status} />
           {pay && <span className="rounded-full bg-navy/[0.06] px-2.5 py-1 text-xs font-semibold text-muted">Payment: {pay}</span>}
-          {Boolean(o.refund_due) && <span className="rounded-full bg-amber-soft px-2.5 py-1 text-xs font-bold text-amber-ink">Refund due</span>}
+          {(Boolean(o.refund_due) || unchecked) && <span className="rounded-full bg-amber-soft px-2.5 py-1 text-xs font-bold text-amber-ink">{unchecked ? "Payment to check" : "Refund due"}</span>}
           {!o.refund_due && o.refunded_at && (
             <span className="rounded-full bg-navy/[0.06] px-2.5 py-1 text-xs font-semibold text-muted">Refunded{o.refund_reference ? ` · ${o.refund_reference}` : ""}</span>
           )}

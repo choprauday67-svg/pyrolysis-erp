@@ -643,7 +643,7 @@ function BatchEntry({ batches, editing, onDone }: { batches: BatchesState; editi
       >
         <Field label="Batch number">{(p) => <Input {...p} required disabled={!!editing} value={f.batch_number} onChange={set("batch_number")} placeholder="e.g. B-2026-118" />}</Field>
         <Field label="Date">{(p) => <Input {...p} type="date" required value={f.date} max={todayIST()} onChange={set("date")} />}</Field>
-        <Field label="Tyres input (kg)">{(p) => <Input {...p} type="number" min="1" step="any" required value={f.input_tyres} onChange={set("input_tyres")} />}</Field>
+        <Field label="Tyres input (kg)">{(p) => <Input {...p} type="number" min="1" step="0.01" required value={f.input_tyres} onChange={set("input_tyres")} />}</Field>
         <Field label="Status">
           {(p) => (
             <Select {...p} value={f.status} onChange={set("status")}>
@@ -655,10 +655,10 @@ function BatchEntry({ batches, editing, onDone }: { batches: BatchesState; editi
             </Select>
           )}
         </Field>
-        <Field label="Oil (L)">{(p) => <Input {...p} type="number" min="0" step="any" value={f.oil} onChange={set("oil")} />}</Field>
-        <Field label="Carbon black (kg)">{(p) => <Input {...p} type="number" min="0" step="any" value={f.carbon} onChange={set("carbon")} />}</Field>
-        <Field label="Steel (kg)">{(p) => <Input {...p} type="number" min="0" step="any" value={f.steel} onChange={set("steel")} />}</Field>
-        <Field label="Gas (m³, optional)">{(p) => <Input {...p} type="number" min="0" step="any" value={f.gas} onChange={set("gas")} />}</Field>
+        <Field label="Oil (L)">{(p) => <Input {...p} type="number" min="0" step="0.01" value={f.oil} onChange={set("oil")} />}</Field>
+        <Field label="Carbon black (kg)">{(p) => <Input {...p} type="number" min="0" step="0.01" value={f.carbon} onChange={set("carbon")} />}</Field>
+        <Field label="Steel (kg)">{(p) => <Input {...p} type="number" min="0" step="0.01" value={f.steel} onChange={set("steel")} />}</Field>
+        <Field label="Gas (m³, optional)">{(p) => <Input {...p} type="number" min="0" step="0.01" value={f.gas} onChange={set("gas")} />}</Field>
         {editing && (
           <div className="sm:col-span-2">
             <Button variant="ghost" size="sm" onClick={reset}>

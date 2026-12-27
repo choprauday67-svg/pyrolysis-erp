@@ -11,6 +11,7 @@ controllers/bookingController.js and models/bookingModel.js (Phase 3 / C5).
   POST  /api/bookings/:id/accept          Admin       accept + issue the GST invoice
   POST  /api/bookings/:id/reject          Admin
   POST  /api/bookings/:id/refund          Admin       record the refund of a refund-due order (audit M3)
+  POST  /api/bookings/:id/payment-not-received  Admin closed before its payment was checked, and none arrived
   PATCH /api/bookings/:id/status          Admin       Processing / Shipped / Completed / Cancelled
   GET   /api/bookings/:id                 signed in   own order, or Admin/Accountant
   GET   /api/bookings/:id/invoice         signed in   the order's invoice PDF: own order, or Admin/Accountant
@@ -24,8 +25,9 @@ Order rules (unchanged):
   Accepted --process--> Processing
   Accepted/Processing --ship (paid, invoiced, in stock)--> Shipped (stock deducted once)
   Shipped --complete--> Completed
-  before Shipped --reject / cancel--> Rejected / Cancelled; a Paid order gets
-      refund_due = 1 and its invoice is cancelled
+  before Shipped --reject / cancel--> Rejected / Cancelled; an order that is Paid or
+      Pending Verification gets refund_due = 1; its invoice is cancelled
+  closed + Pending Verification --not received (Admin, reason)--> refund_due = 0, payment Failed
   refund_due = 1 --record refund (Admin, UTR/reference)--> refund_due = 0, refunded_at set
 Every change is a compare-and-set on (status, payment_status) inside a
 transaction that also writes booking_events; a lost race is a 409. Shipping
@@ -54,10 +56,10 @@ from ..invoice_numbering import next_invoice_number
 from ..hsn import HSN
 from ..jsonutil import (UNDEFINED, api_response, error_response, js_get, js_number, js_parse_float, js_string,
                         js_trim, js_truthy, node_rows)
-from ..money import gst_breakdown, round2
+from ..money import gst_breakdown, has_two_decimals, round2
 from ..sqlcompat import execute
-from ..stock import current_stock
-from ..validation import LIMITS, check_date, clean_text, is_valid_payment_reference
+from ..stock import current_stock, is_short
+from ..validation import LIMITS, check_date, clean_text, is_valid_payment_reference, too_many_decimals
 from .invoices import cancel_invoice_row, create_invoice_row, create_item_row, get_invoice
 
 log = logging.getLogger("pyrolysis.bookings")
@@ -164,7 +166,8 @@ def _create(conn, data: dict) -> Any:
         d("billing_name", None), d("billing_gstin", None), d("billing_address", None), d("billing_state", None),
         d("billing_state_code", None),
     ])["insertId"]
-    execute(conn, "UPDATE bookings SET order_ref = ? WHERE id = ?", [_order_ref(insert_id), insert_id])
+    paid_now = ", payment_date = CURRENT_TIMESTAMP" if js_truthy(d("payment_reference", None)) else ""
+    execute(conn, f"UPDATE bookings SET order_ref = ?{paid_now} WHERE id = ?", [_order_ref(insert_id), insert_id])
     return insert_id
 
 
@@ -235,6 +238,74 @@ def _payment_methods() -> list[str]:
         {r["setting_key"]: r["setting_value"] for r in rows}))
 
 
+def _choose_method(raw: Any) -> tuple[str | None, str | None]:
+    """(method, error) for the payment method a buyer sent; none sent means the first one offered."""
+    _, err = clean_text(raw, field="Payment method", max=LIMITS["paymentMethod"])
+    if err:
+        return None, err
+    allowed = _payment_methods()
+    method = js_trim(js_string(raw)) if js_truthy(raw) else ""
+    if method and method not in allowed:
+        return None, f"Payment method must be one of: {', '.join(allowed)}"
+    return method or allowed[0], None
+
+
+def _closed_unverified(booking) -> bool:
+    """Rejected or cancelled while the payment the buyer reported was still unchecked: the Admin
+    settles it as refunded or as never received. Orders closed before 2026-12-27 have
+    refund_due = 0 here, so this looks at the statuses."""
+    return booking["status"] in ("Rejected", "Cancelled") and booking["payment_status"] == "Pending Verification"
+
+
+class ReusedReference(Exception):
+    """The order's payment reference is also on other orders and nobody has confirmed that."""
+
+    def __init__(self, orders: list[dict]):
+        super().__init__("payment reference used on other orders")
+        self.orders = orders
+
+
+def _confirmed_reuse(body: Any) -> tuple[str | None, str | None]:
+    """(note, error): the note that goes with confirm_duplicate = true; None when not confirmed."""
+    if js_get(body, "confirm_duplicate") is not True:
+        return None, None
+    return clean_text(js_get(body, "note"), field="Note", max=LIMITS["notes"], required=True)
+
+
+def _check_reference(conn, booking, confirmed_note: str | None) -> str | None:
+    """Audit H2: one UTR must not pay for two orders unnoticed. Call inside the transaction that marks
+    the payment received; the lock makes a second verification wait and then see the first.
+    Returns the history note when the reuse is confirmed; raises ReusedReference otherwise."""
+    advisory_lock(conn, "payment_reference")  # submit_payment takes it too
+    now = execute(conn, "SELECT payment_reference FROM bookings WHERE id = ?", [booking["id"]])
+    if not now or now[0]["payment_reference"] != booking["payment_reference"]:
+        raise OrderConflict(STALE_MESSAGE)  # rejected and submitted again meanwhile: another payment to check
+    others = execute(conn, """SELECT b.id, b.order_ref, b.status, b.payment_status, b.grand_total, u.name AS customer_name
+             FROM bookings b LEFT JOIN users u ON u.id = b.user_id
+             WHERE UPPER(TRIM(b.payment_reference)) = ? AND b.id <> ?
+               AND b.payment_status IN ('Paid', 'Pending Verification', 'Refunded')
+             ORDER BY b.id""", [js_trim(js_string(booking["payment_reference"])).upper(), booking["id"]])
+    if not others:
+        return None
+    if not confirmed_note:
+        raise ReusedReference(others)
+    return f"Reference also used on {_order_list(others)}. Confirmed: {confirmed_note}"
+
+
+def _order_list(orders: list[dict]) -> str:
+    refs = [js_string(o["order_ref"] if js_truthy(o["order_ref"]) else _order_ref(o["id"])) for o in orders]
+    return ", ".join(refs[:5]) + (f" and {len(refs) - 5} more" if len(refs) > 5 else "")
+
+
+def _reused_reference(orders: list[dict], booking):
+    return api_response({
+        "success": False, "duplicate_reference": True, "orders": node_rows(orders),
+        "message": f"Reference {js_string(booking['payment_reference'])} is also used on {_order_list(orders)}. "
+                   "Check the bank statement: confirm only if this payment covers both, and say why.",
+        "status": booking["status"], "payment_status": booking["payment_status"],
+    }, 409)
+
+
 def _read(fn, *args):
     with connection() as conn:
         return fn(conn, *args)
@@ -270,9 +341,10 @@ def _apply_transition(conn, booking, changes: dict, action: str, actor_id, note=
 
 def _close_before_shipping(booking, new_status: str, reason: str, actor_id) -> None:
     with transaction() as conn:
-        is_paid = booking["payment_status"] == "Paid"
+        # A reported but unchecked payment may be in the bank already, so it stays open too (audit H1).
+        money_may_be_here = booking["payment_status"] in ("Paid", "Pending Verification")
         _apply_transition(conn, booking, {"status": new_status, "rejection_reason": reason,
-                                          "refund_due": 1 if is_paid else 0},
+                                          "refund_due": 1 if money_may_be_here else 0},
                           "reject" if new_status == "Rejected" else "cancel", actor_id, reason)
         if js_truthy(booking["invoice_id"]):
             ref = booking["order_ref"] if js_truthy(booking["order_ref"]) else booking["id"]
@@ -371,13 +443,17 @@ def create_booking(request: Request, user: CurrentUser = Depends(buyer)):
         num_qty = js_parse_float(quantity)
         if not js_truthy(num_qty) or num_qty <= 0 or not math.isfinite(num_qty):
             return error_response(400, "Invalid quantity for booking")
+        if not has_two_decimals(num_qty):
+            return error_response(400, too_many_decimals("Quantity"))
+        num_qty = round2(num_qty)
 
         _, address_err = clean_text(delivery_address, field="Delivery address", max=LIMITS["address"])
         _, notes_err = clean_text(notes, field="Notes", max=LIMITS["notes"])
-        _, method_err = clean_text(payment_method, field="Payment method", max=LIMITS["paymentMethod"])
-        text_error = address_err or notes_err or method_err
-        if text_error:
-            return error_response(400, text_error)
+        if address_err or notes_err:
+            return error_response(400, address_err or notes_err)
+        method, method_err = _choose_method(payment_method)
+        if method_err:
+            return error_response(400, method_err)
         if (isinstance(payment_reference, str) and js_trim(payment_reference)
                 and not is_valid_payment_reference(payment_reference)):
             return error_response(400, "Transaction / UTR reference must be 6-40 letters, digits, '_', '-' or '/'")
@@ -409,7 +485,7 @@ def create_booking(request: Request, user: CurrentUser = Depends(buyer)):
                 "user_id": user.id, "product_type": product_type, "quantity": num_qty, "unit_price": rate,
                 "taxable_amount": taxable_amount, "tax_amount": tax_amount, "grand_total": grand_total,
                 "payment_status": payment_status,
-                "payment_method": payment_method if js_truthy(payment_method) else payment_details.UPI_METHOD,
+                "payment_method": method,
                 "payment_reference": clean_ref, "payment_amount": grand_total, "status": order_status,
                 "delivery_address": delivery_address if js_truthy(delivery_address) else None,
                 "notes": notes if js_truthy(notes) else None,
@@ -497,13 +573,9 @@ def submit_payment(booking_id: str, request: Request, user: CurrentUser = Depend
             return error_response(400, "Transaction / UTR reference number is required")
         if not is_valid_payment_reference(payment_reference):
             return error_response(400, "Transaction / UTR reference must be 6-40 letters, digits, '_', '-' or '/'")
-        _, method_err = clean_text(payment_method, field="Payment method", max=LIMITS["paymentMethod"])
+        method, method_err = _choose_method(payment_method)
         if method_err:
             return error_response(400, method_err)
-        allowed = _payment_methods()
-        method = js_trim(payment_method) if isinstance(payment_method, str) and js_trim(payment_method) else allowed[0]
-        if method not in allowed:
-            return error_response(400, f"Payment method must be one of: {', '.join(allowed)}")
 
         if (booking["payment_status"] not in ("Pending", "Failed")
                 or booking["status"] not in ("Pending Payment", "Pending Approval")):
@@ -516,6 +588,7 @@ def submit_payment(booking_id: str, request: Request, user: CurrentUser = Depend
             return _conflict(message, booking)
 
         with transaction() as conn:
+            advisory_lock(conn, "payment_reference")
             _apply_transition(conn, booking, {
                 "payment_method": method,
                 "payment_reference": js_trim(payment_reference),
@@ -532,7 +605,8 @@ def submit_payment(booking_id: str, request: Request, user: CurrentUser = Depend
 
 
 @router.post("/{booking_id}/verify-payment")
-def verify_payment(booking_id: str, user: CurrentUser = Depends(accountant)):
+def verify_payment(booking_id: str, request: Request, user: CurrentUser = Depends(accountant)):
+    """Body (optional): {confirm_duplicate: true, note} when the reference is also on another order."""
     def run():
         booking = _read(get_booking, booking_id)
         if not booking:
@@ -547,16 +621,23 @@ def verify_payment(booking_id: str, user: CurrentUser = Depends(accountant)):
         ref = booking["payment_reference"]
         if not js_truthy(ref) or not js_trim(js_string(ref)):
             return _conflict("Payment cannot be verified without a transaction / UTR reference.", booking)
+        confirmed_note, err = _confirmed_reuse(request.state.body)
+        if err:
+            return error_response(400, err)
 
         expected = booking["grand_total"]
-        with transaction() as conn:
-            _apply_transition(conn, booking, {
-                "payment_status": "Paid",
-                "payment_verified_at": NOW,
-                "payment_verified_by": user.id,
-                "payment_amount": expected,
-                "status": "Pending Approval" if booking["status"] == "Pending Payment" else booking["status"],
-            }, "verify_payment", user.id)
+        try:
+            with transaction() as conn:
+                reuse_note = _check_reference(conn, booking, confirmed_note)
+                _apply_transition(conn, booking, {
+                    "payment_status": "Paid",
+                    "payment_verified_at": NOW,
+                    "payment_verified_by": user.id,
+                    "payment_amount": expected,
+                    "status": "Pending Approval" if booking["status"] == "Pending Payment" else booking["status"],
+                }, "verify_payment", user.id, reuse_note)
+        except ReusedReference as reused:
+            return _reused_reference(reused.orders, booking)
 
         updated = _read(get_booking, booking_id)
         return api_response({
@@ -707,6 +788,15 @@ def accept_booking(booking_id: str, user: CurrentUser = Depends(require_admin)):
     return _handle(booking_id, "Failed to accept order and generate invoice", "Accept and auto-invoice", run)
 
 
+def _closing_note(booking) -> str:
+    if not js_truthy(booking["refund_due"]):
+        return ""
+    if booking["payment_status"] == "Pending Verification":
+        return (". Its payment was not checked yet: look for it in the bank, then record the refund "
+                "or mark it as not received.")
+    return ". The payment is marked for refund."
+
+
 @router.post("/{booking_id}/reject")
 def reject_booking(booking_id: str, request: Request, user: CurrentUser = Depends(require_admin)):
     def run():
@@ -726,8 +816,7 @@ def reject_booking(booking_id: str, request: Request, user: CurrentUser = Depend
         updated = _read(get_booking, booking_id)
         return api_response({
             "success": True,
-            "message": "Order has been rejected. The payment is marked for refund." if js_truthy(updated["refund_due"])
-            else "Order has been rejected",
+            "message": "Order has been rejected" + _closing_note(updated),
             "booking": updated,
         })
     return _handle(booking_id, "Failed to reject order", "Reject booking", run)
@@ -736,7 +825,10 @@ def reject_booking(booking_id: str, request: Request, user: CurrentUser = Depend
 @router.post("/{booking_id}/refund")
 def record_refund(booking_id: str, request: Request, user: CurrentUser = Depends(require_admin)):
     """Audit M3: the Admin records that a refund-due order's payment was returned.
-    Compare-and-set on refund_due = 1, with a booking_events row, in one transaction."""
+    Compare-and-set on the refund still being open, with a booking_events row, in one transaction.
+    When the order was closed before its payment was checked, refunding says the money had arrived:
+    the payment becomes Paid, and a reference used on other orders needs the same confirmation as
+    in verify-payment ({confirm_duplicate: true, note})."""
     def run():
         booking = _read(get_booking, booking_id)
         if not booking:
@@ -744,7 +836,8 @@ def record_refund(booking_id: str, request: Request, user: CurrentUser = Depends
         if js_truthy(booking.get("refunded_at")) and not js_truthy(booking.get("refund_due")):
             return api_response({"success": True, "message": "The refund for this order is already recorded",
                                  "booking": booking})
-        if not js_truthy(booking.get("refund_due")):
+        unverified = _closed_unverified(booking)
+        if not js_truthy(booking.get("refund_due")) and not unverified:
             return _conflict("No refund is due for this order.", booking)
 
         body = request.state.body
@@ -759,24 +852,59 @@ def record_refund(booking_id: str, request: Request, user: CurrentUser = Depends
         elif refund_date[:10] > today_local():
             return error_response(400, "Refund date cannot be in the future")
         note, err = clean_text(js_get(body, "note"), field="Note", max=LIMITS["notes"])
-        if err:
-            return error_response(400, err)
+        confirmed_note, confirm_err = _confirmed_reuse(body)
+        if err or confirm_err:
+            return error_response(400, err or confirm_err)
 
         ref = js_trim(reference)
-        with transaction() as conn:
-            changed = execute(conn, """UPDATE bookings
-                SET refund_due = 0, refund_reference = ?, refund_date = ?, refund_note = ?,
-                    refunded_at = CURRENT_TIMESTAMP, refunded_by = ?, updated_at = CURRENT_TIMESTAMP
-                WHERE id = ? AND refund_due = 1""",
-                              [ref, refund_date[:10], note or None, user.id, booking["id"]])["affectedRows"]
-            if changed != 1:
-                raise OrderConflict(STALE_MESSAGE)
-            _log_event(conn, booking["id"], "refund", from_status=booking["status"], to_status=booking["status"],
-                       from_payment_status=booking["payment_status"], to_payment_status=booking["payment_status"],
-                       actor_id=user.id, note=f"Refund {ref} on {refund_date[:10]}" + (f": {note}" if note else ""))
+        received = (", payment_status = 'Paid', payment_verified_at = CURRENT_TIMESTAMP, payment_verified_by = ?"
+                    if unverified else "")
+        still_open = "refunded_at IS NULL" if unverified else "refund_due = 1"
+        try:
+            with transaction() as conn:
+                reuse_note = _check_reference(conn, booking, confirmed_note) if unverified else None
+                changed = execute(conn, f"""UPDATE bookings
+                    SET refund_due = 0, refund_reference = ?, refund_date = ?, refund_note = ?,
+                        refunded_at = CURRENT_TIMESTAMP, refunded_by = ?, updated_at = CURRENT_TIMESTAMP{received}
+                    WHERE id = ? AND status = ? AND payment_status = ? AND {still_open}""",
+                                  [ref, refund_date[:10], note or None, user.id, *([user.id] if unverified else []),
+                                   booking["id"], booking["status"], booking["payment_status"]])["affectedRows"]
+                if changed != 1:
+                    raise OrderConflict(STALE_MESSAGE)
+                _log_event(conn, booking["id"], "refund", from_status=booking["status"], to_status=booking["status"],
+                           from_payment_status=booking["payment_status"],
+                           to_payment_status="Paid" if unverified else booking["payment_status"], actor_id=user.id,
+                           note=f"Refund {ref} on {refund_date[:10]}" + (f": {note}" if note else "")
+                           + (f". {reuse_note}" if reuse_note else ""))
+        except ReusedReference as reused:
+            return _reused_reference(reused.orders, booking)
         updated = _read(get_booking, booking_id)
         return api_response({"success": True, "message": f"Refund {ref} recorded", "booking": updated})
     return _handle(booking_id, "Failed to record the refund", "Record refund", run)
+
+
+@router.post("/{booking_id}/payment-not-received")
+def payment_not_received(booking_id: str, request: Request, user: CurrentUser = Depends(require_admin)):
+    """Audit H1: the order was closed before its payment was checked, and the bank shows no such payment.
+    Nothing is refunded; the reason goes into the order history and the closing reason stays."""
+    def run():
+        booking = _read(get_booking, booking_id)
+        if not booking:
+            return error_response(404, "Booking not found")
+        if not _closed_unverified(booking):
+            return _conflict("Only a rejected or cancelled order whose payment was never checked can be "
+                             "marked as not received.", booking)
+        reason, err = clean_text(js_get(request.state.body, "reason"), field="Reason", max=LIMITS["notes"],
+                                 required=True)
+        if err:
+            return error_response(400, err)
+        with transaction() as conn:
+            _apply_transition(conn, booking, {"payment_status": "Failed", "refund_due": 0},
+                              "payment_not_received", user.id, reason)
+        updated = _read(get_booking, booking_id)
+        return api_response({"success": True, "message": "Payment marked as not received. No refund is due.",
+                             "booking": updated})
+    return _handle(booking_id, "Failed to update the payment", "Payment not received", run)
 
 
 def _commodity(product_type: Any):
@@ -821,8 +949,7 @@ def update_booking_status(booking_id: str, request: Request, user: CurrentUser =
             updated = _read(get_booking, booking_id)
             return api_response({
                 "success": True,
-                "message": "Order cancelled. The payment is marked for refund." if js_truthy(updated["refund_due"])
-                else "Order cancelled",
+                "message": "Order cancelled" + _closing_note(updated),
                 "booking": updated,
             })
 
@@ -842,7 +969,7 @@ def update_booking_status(booking_id: str, request: Request, user: CurrentUser =
                 stock = current_stock(conn)
                 v = stock.get(stock_key, 0)
                 available = js_number(v if js_truthy(v) else 0)
-                if available < required:
+                if is_short(available, required):
                     outcome = ("insufficient", available)
                 elif _mark_shipped(conn, booking_id, clean_reason) != 1:
                     outcome = ("already", None)

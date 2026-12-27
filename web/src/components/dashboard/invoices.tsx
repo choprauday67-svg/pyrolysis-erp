@@ -11,7 +11,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { dateShort, inr, inrCompact, qty, toNum } from "@/lib/format";
+import { dateShort, inr, inrCompact, qty, toNum, twoDecimals } from "@/lib/format";
 import type { Customer, Invoice, InvoiceItem, InvoiceStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { DownloadButton, errText, Field, Input, SearchBox, Select, Sheet, Spinner, Table, td, Textarea, todayIST, useConfirm, useToast } from "./kit";
@@ -544,6 +544,7 @@ function NewInvoiceSheet({ open, onClose, onCreated }: { open: boolean; onClose:
     if (!lines.length) e.lines = "Add at least one line item";
     else if (lines.some((l) => !l.product_description.trim())) e.lines = "All items need a description";
     else if (lines.some((l) => toNum(l.quantity) <= 0)) e.lines = "Every item needs a quantity above 0";
+    else if (lines.some((l) => !twoDecimals(toNum(l.quantity)) || !twoDecimals(toNum(l.rate)))) e.lines = "Use at most 2 decimal places for quantities and rates";
     setErrors(e);
     if (Object.keys(e).length) return;
 

@@ -21,14 +21,35 @@ was used) and unused helpers. Fixed, each with a test that failed before unless 
 
 Open, not changed:
 
-- A Netlify site (`zesty-alfajores-577645`) is also connected to the repository and publishes the whole repo as static
+- A Netlify site is also connected to the repository and publishes the whole repo as static
   files. `/frontend/*` was reachable there (without an API, so not usable) until this branch is merged. Nothing in the
   repo configures it; disconnect it in Netlify if it isn't needed.
 - A deduction or deferral can be recorded for a future month, though a future month can't be approved.
-- Editing or deleting a Completed batch doesn't check that its output is already sold; stock then shows 0.
 - ~~`/demo/corbel` (template demo) is public in Production~~ *(removed 2026-12-27, not yet deployed).* `web/public/assets/logo.png` is unused in the code but public.
 - Routes the new UI doesn't call (`/api/suppliers`, `/api/market-trends`, `/api/settings/limits|prices|bulk`) are kept
   as part of the API contract.
+
+### Hardening, phase 1 (2026-12-27, no migration)
+
+Fixed, each with a test that failed before (`tests/test_hardening_phase1.py`, `tests/test_invoice_pdf.py`). The races
+were also run with real parallel requests on a local PostgreSQL 17, on the old and the new code.
+
+- Closing an order whose payment was still being checked left no way to refund it. Orders already stuck like this can
+  now be settled from the order screen; no data change is needed.
+- The same UTR could be verified on several orders unnoticed.
+- A stale save could reopen a completed batch, restore a removed role or oversell; two Admins could remove each other.
+- A batch or tyre receipt could be cut or deleted after its output was sold or used.
+- The last fraction of stock could not be sold (100.30 - 100.20); quantities with a third decimal were priced but not
+  stored; an order could be placed with a payment method that isn't offered.
+- `PUT /api/invoices/:id` without `payment_status` un-paid a Paid invoice and issued a draft (using up a number).
+
+Open:
+
+- Quantities keep 2 decimals. An invoice in tonnes can't show single kilograms (12.345 t): bill in kg, or widen the
+  columns in a migration.
+- When two people save different figures for the same batch, the last save wins (there is no change history yet).
+- Later phases: change history and retry protection (migration), then paging, indexes, the 9,999-parameter limit and
+  the registration limit.
 
 ### Report exports (2026-12-22)
 

@@ -163,6 +163,7 @@ export async function handleOrders(
     const b = await readBody(req);
     const q = parseFloat(String(b.quantity));
     if (!q || q <= 0 || !Number.isFinite(q)) return bad("Invalid quantity for booking");
+    if (!Number.isInteger(Number((q * 100).toPrecision(15)))) return bad("Quantity can have at most 2 decimal places");
     const rate = rates.find((r) => r.product_type === b.product_type);
     if (!rate) return bad("Invalid commodity type for booking");
     const gstin = String(b.billing_gstin ?? "").trim().toUpperCase();
@@ -217,6 +218,20 @@ export async function handleOrders(
   const action = g[2] ?? "";
   if (!o) return bad("Booking not found", 404);
   const from = { status: o.status as string, pay: o.payment_status as string };
+  const unchecked = (o.status === "Rejected" || o.status === "Cancelled") && o.payment_status === "Pending Verification";
+  /** bookings.py _check_reference: the note once confirmed, null when there is nothing to confirm; answers itself otherwise. */
+  const checkReference = (b: Record<string, unknown>): string | null | false => {
+    const key = String(o.payment_reference ?? "").trim().toUpperCase();
+    const others = bookings.filter((x) => x.id !== o.id && String(x.payment_reference ?? "").trim().toUpperCase() === key && ["Paid", "Pending Verification", "Refunded"].includes(x.payment_status));
+    if (!others.length) return null;
+    const refs = others.map((x) => x.order_ref).join(", ");
+    if (b.confirm_duplicate !== true) {
+      send(res, 409, { success: false, duplicate_reference: true, orders: others.map((x) => ({ id: x.id, order_ref: x.order_ref })), message: `Reference ${o.payment_reference} is also used on ${refs}. Check the bank statement: confirm only if this payment covers both, and say why.` });
+      return false;
+    }
+    if (!String(b.note ?? "").trim()) return bad("Note is required"), false;
+    return `Reference also used on ${refs}. Confirmed: ${String(b.note).trim()}`;
+  };
 
   if (action === "" && m === "GET") {
     if (!staff && o.user_id !== user.id) return bad("Not authorized to view this booking", 403);
@@ -262,8 +277,10 @@ export async function handleOrders(
     if (o.payment_status === "Paid") return ok("Payment is already verified", o);
     if (o.payment_status !== "Pending Verification" || FINISHED.includes(o.status))
       return conflict(o.payment_status === "Pending" ? "The buyer has not submitted payment details yet." : `Payment cannot be verified while the order is ${o.status} (payment ${o.payment_status}).`, o);
+    const reuse = checkReference(await readBody(req));
+    if (reuse === false) return true;
     Object.assign(o, { payment_status: "Paid", payment_verified_at: now(), payment_amount: o.grand_total, status: o.status === "Pending Payment" ? "Pending Approval" : o.status });
-    log(o, "verify_payment", user, from);
+    log(o, "verify_payment", user, from, reuse);
     return ok(`Payment of ₹${Number(o.grand_total).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} verified successfully`, o);
   }
   if (action === "/reject-payment" && m === "POST") {
@@ -285,24 +302,39 @@ export async function handleOrders(
     return ok(`Order accepted and GST Tax Invoice ${number} generated successfully!`, o);
   }
   const close = (status: "Rejected" | "Cancelled", reason: string) => {
-    Object.assign(o, { status, rejection_reason: reason, refund_due: o.payment_status === "Paid" ? 1 : 0 });
+    Object.assign(o, { status, rejection_reason: reason, refund_due: ["Paid", "Pending Verification"].includes(o.payment_status) ? 1 : 0 });
     log(o, status === "Rejected" ? "reject" : "cancel", user, from, reason);
   };
+  const closingNote = () =>
+    !o.refund_due ? "" : o.payment_status === "Pending Verification" ? ". Its payment was not checked yet: look for it in the bank, then record the refund or mark it as not received." : ". The payment is marked for refund.";
   if (action === "/reject" && m === "POST") {
     if (user.role !== "Admin") return deny();
     if (o.status === "Rejected") return ok("Order has already been rejected", o);
     if (!BEFORE_SHIPPING.includes(o.status)) return conflict(`An order that is ${o.status} cannot be rejected.`, o);
     close("Rejected", String((await readBody(req)).reason ?? "").trim() || "Order rejected by plant administration");
-    return ok(o.refund_due ? "Order has been rejected. The payment is marked for refund." : "Order has been rejected", o);
+    return ok(`Order has been rejected${closingNote()}`, o);
   }
   if (action === "/refund" && m === "POST") {
     if (user.role !== "Admin") return deny();
-    if (!o.refund_due) return conflict("No refund is due for this order.", o);
-    const reference = String((await readBody(req)).refund_reference ?? "").trim();
+    if (!o.refund_due && !unchecked) return conflict("No refund is due for this order.", o);
+    const b = await readBody(req);
+    const reference = String(b.refund_reference ?? "").trim();
     if (!/^[A-Za-z0-9_/-]{6,40}$/.test(reference)) return bad("Refund UTR / reference must be 6-40 letters, digits, '_', '-' or '/'");
+    const reuse = unchecked ? checkReference(b) : null;
+    if (reuse === false) return true;
+    if (unchecked) Object.assign(o, { payment_status: "Paid", payment_verified_at: now() });
     Object.assign(o, { refund_due: 0, refund_reference: reference, refund_date: now().slice(0, 10), refunded_at: now() });
-    log(o, "refund", user, from, `Refund ${reference}`);
+    log(o, "refund", user, from, `Refund ${reference}${reuse ? `. ${reuse}` : ""}`);
     return ok(`Refund ${reference} recorded`, o);
+  }
+  if (action === "/payment-not-received" && m === "POST") {
+    if (user.role !== "Admin") return deny();
+    if (!unchecked) return conflict("Only a rejected or cancelled order whose payment was never checked can be marked as not received.", o);
+    const reason = String((await readBody(req)).reason ?? "").trim();
+    if (!reason) return bad("Reason is required");
+    Object.assign(o, { payment_status: "Failed", refund_due: 0 });
+    log(o, "payment_not_received", user, from, reason);
+    return ok("Payment marked as not received. No refund is due.", o);
   }
   if (action === "/status" && m === "PATCH") {
     if (user.role !== "Admin") return deny();
@@ -315,7 +347,7 @@ export async function handleOrders(
     if (!allowed.includes(o.status)) return conflict(`An order that is ${o.status} cannot be marked ${status}.`, o);
     if (status === "Cancelled") {
       close("Cancelled", String(b.reason ?? "").trim() || "Order cancelled");
-      return ok(o.refund_due ? "Order cancelled. The payment is marked for refund." : "Order cancelled", o);
+      return ok(`Order cancelled${closingNote()}`, o);
     }
     if (status === "Shipped") {
       if (o.payment_status !== "Paid" || !o.invoice_id) return conflict("Only paid orders with an invoice can be shipped.", o);

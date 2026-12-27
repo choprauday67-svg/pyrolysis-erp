@@ -57,10 +57,10 @@ CREATE TABLE bookings (id INTEGER PRIMARY KEY AUTOINCREMENT, order_ref TEXT, use
     created_at TEXT DEFAULT CURRENT_TIMESTAMP, updated_at TEXT DEFAULT CURRENT_TIMESTAMP)
 """
 USERS = {"Admin": 1, "Accountant": 2, "Buyer": 3}
-SETTINGS = {"COMPANY_NAME": "HARIT MANGAL BIO FUELS", "COMPANY_GST": "23AAAAA0000A1Z5",
+SETTINGS = {"COMPANY_NAME": "DEMO PYROLYSIS FUELS", "COMPANY_GST": "23AAAAA0000A1Z5",
             "COMPANY_ADDRESS": "Plot 1, Industrial Area, Gwalior\nMadhya Pradesh, 474001", "COMPANY_PHONE": "9000000001",
             "COMPANY_EMAIL": "accounts@test.invalid", "BANK_NAME": "TEST BANK", "BANK_IFSC": "TEST0000001",
-            "BANK_ACCOUNT_NO": "000000000000", "BANK_ACCOUNT_HOLDER": "HARIT MANGAL BIO FUELS"}
+            "BANK_ACCOUNT_NO": "000000000000", "BANK_ACCOUNT_HOLDER": "DEMO PYROLYSIS FUELS"}
 
 
 def _fake_engine():
@@ -141,7 +141,7 @@ class DispatchFields(Base):
         self.assertEqual(pdf.status_code, 200)
         self.assertEqual(pdf.headers["content-type"], "application/pdf")
         t = pdf_text(pdf.content)
-        for s in ("TAX INVOICE", "HARIT MANGAL BIO FUELS", "GSTIN : 23AAAAA0000A1Z5", "MP00AA0001", "DEMO NAGAR",
+        for s in ("TAX INVOICE", "DEMO PYROLYSIS FUELS", "GSTIN : 23AAAAA0000A1Z5", "MP00AA0001", "DEMO NAGAR",
                   ": SELF", "Uttar Pradesh (09)", "BBBBB0000B", "226001", "28030010", "25,520.00", "38,280.00",
                   "IGST", "6,890.40", "45,170.40", "Rupees Forty Five Thousand One Hundred Seventy and Forty Paise Only",
                   "IFS CODE:TEST0000001", "A/C NO :000000000000", "Authorised Signatory"):
@@ -214,6 +214,37 @@ class IssuedInvoiceIntegrity(Base):
         del body["items"][0]["hsn_code"], body["items"][0]["unit"]      # not sent: not a change
         self.assertEqual(self.put(inv, body).status_code, 200)
         self.assertEqual(run_sql("SELECT * FROM invoice_items"), before)
+
+    def test_put_must_say_the_payment_status(self):
+        """Audit M1: a missing status used to mean Pending, which un-paid a Paid invoice and issued a draft."""
+        for status in ("Paid", "Draft"):
+            with self.subTest(status=status):
+                inv = self.create(payment_status=status)
+                before = run_sql("SELECT * FROM invoices WHERE id = :i", {"i": inv["id"]})
+                for sent in ({}, {"payment_status": None}, {"payment_status": ""}):
+                    body = invoice_body()
+                    del body["payment_status"]
+                    r = self.put(inv, {**body, **sent})
+                    self.assertEqual(r.status_code, 400, r.text)
+                    self.assertIn("Payment status is required", r.json()["message"])
+                self.assertEqual(run_sql("SELECT * FROM invoices WHERE id = :i", {"i": inv["id"]}), before)
+        body = invoice_body()
+        del body["payment_status"]                                      # a new invoice still defaults to Pending
+        r = CLIENT.post("/api/invoices", headers=auth("Accountant"), json=body)
+        self.assertEqual((r.status_code, r.json()["invoice"]["payment_status"]), (201, "Pending"))
+
+    def test_quantity_and_rate_have_two_decimals(self):
+        """Audit M3: the amounts were worked out from digits the columns (NUMERIC(12,2)) don't keep."""
+        for key, value in (("quantity", 10.004), ("rate", 46.505), ("quantity", 0.004)):
+            body = invoice_body()
+            body["items"][0][key] = value
+            r = CLIENT.post("/api/invoices", headers=auth("Accountant"), json=body)
+            self.assertEqual(r.status_code, 400, (key, r.text))
+            self.assertIn("2 decimal places", r.json()["message"])
+        body = invoice_body()
+        body["items"][0]["quantity"] = 0.1 + 0.2
+        r = CLIENT.post("/api/invoices", headers=auth("Accountant"), json=body)
+        self.assertEqual(r.status_code, 201, r.text)
 
     def test_status_change_does_not_undo_a_cancellation(self):
         inv = self.create()
@@ -306,7 +337,7 @@ class Generator(unittest.TestCase):
                                     [{"product_description": "Pyrolysis Oil", "quantity": 1, "rate": 10}], None)
         t = pdf_text(body)
         self.assertIn("Not configured", t)
-        for invented in ("Harit Mangal Industries", "23AAACH7400M1ZZ", "9926308444", "3811"):
+        for invented in ("23AAACH7400M1ZZ", "3811"):
             self.assertNotIn(invented, t)
 
     def test_many_items_span_pages(self):

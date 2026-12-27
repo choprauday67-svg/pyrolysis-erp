@@ -22,6 +22,7 @@ from ..auth import CurrentUser, require_admin, require_roles
 from ..db import connection, transaction
 from ..jsonutil import UNDEFINED, api_response, error_response, js_get, js_number, js_truthy
 from ..sqlcompat import JsError, error_text, execute
+from ..stock import TYRES, StockGuard, StockTaken
 from ..validation import check_date, read_amount
 
 log = logging.getLogger("pyrolysis.inventory")
@@ -46,11 +47,13 @@ def _fields(body: Any, holder: str):
 
 def _invalid(weight: Any, date: Any) -> str | None:
     """Audit M4: a positive weight and a real date (a negative receipt would hide tyre stock)."""
-    _, err = read_amount(weight, field="Weight")
+    _, err = read_amount(weight, field="Weight", two_decimals=True)
     return err or check_date(date)
 
 
 def _failure(err: Exception):
+    if isinstance(err, StockTaken):
+        return error_response(409, str(err))
     log.error("Inventory error: %s", err)
     return error_response(500, error_text(err))
 
@@ -124,10 +127,12 @@ def update_inventory(entry_id: str, request: Request,
         if invalid:
             return error_response(400, invalid)
         with transaction() as conn:
+            stock = StockGuard(conn)
             affected = execute(conn, "UPDATE inventory SET supplier_id = ?, weight = ?, type = ?, date = ? WHERE id = ?",
                                [supplier_id, weight, type_, date, entry_id])["affectedRows"]
             if affected == 0:
                 return error_response(404, "Inventory entry not found")
+            stock.check([TYRES])
             rows = execute(conn, SELECT_ONE, [entry_id])
         return api_response({"success": True, "data": rows[0] if rows else None})
     except Exception as err:
@@ -138,7 +143,9 @@ def update_inventory(entry_id: str, request: Request,
 def delete_inventory(entry_id: str, _: CurrentUser = Depends(require_admin)):
     try:
         with transaction() as conn:
+            stock = StockGuard(conn)
             affected = execute(conn, "DELETE FROM inventory WHERE id = ?", [entry_id])["affectedRows"]
+            stock.check([TYRES])
         if affected == 0:
             return error_response(404, "Inventory entry not found")
         return api_response({"success": True, "message": "Inventory entry removed"})

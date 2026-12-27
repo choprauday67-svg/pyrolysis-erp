@@ -32,7 +32,10 @@ from ..dates import is_valid_date, now_stamp, today_local
 from ..db import connection, transaction
 from ..jsonutil import (UNDEFINED, api_response, error_response, js_number, js_number_to_string,
                         js_string, js_to_fixed, js_trim, js_truthy)
+from ..money import has_two_decimals
 from ..sqlcompat import execute
+from ..stock import PRODUCTS, StockGuard, StockTaken
+from ..validation import too_many_decimals
 
 log = logging.getLogger("pyrolysis.batches")
 
@@ -66,6 +69,8 @@ def read_amount(body: dict, field: str) -> dict:
         return {"error": f"{LABELS[field]} must be a number of 0 or more"}
     if n > 9999999999:
         return {"error": f"{LABELS[field]} is too large"}
+    if not has_two_decimals(n):
+        return {"error": too_many_decimals(LABELS[field])}
     return {"value": n, "present": True}
 
 
@@ -151,6 +156,8 @@ def make_router(prefix: str) -> APIRouter:
                 return error_response(400, "Invalid batch status")
 
             inp = read_amount(body, "input_tyres")
+            if inp.get("error") == too_many_decimals(LABELS["input_tyres"]):
+                return error_response(400, inp["error"])
             if "error" in inp or not js_truthy(inp["value"]) or inp["value"] <= 0:
                 return error_response(400, "Invalid or missing Input Weight (Tyres)")
 
@@ -197,6 +204,7 @@ def make_router(prefix: str) -> APIRouter:
     def update_batch(batch_id: str, request: Request, _: CurrentUser = Depends(require_admin)):
         try:
             with transaction() as conn:
+                stock = StockGuard(conn)  # locks before reading: a stale save can't reopen a completed batch
                 existing = _read(conn, batch_id)
                 if existing is None:
                     return error_response(404, "Batch not found")
@@ -217,6 +225,8 @@ def make_router(prefix: str) -> APIRouter:
 
                 if "input_tyres" in body:
                     r = read_amount(body, "input_tyres")
+                    if r.get("error") == too_many_decimals(LABELS["input_tyres"]):
+                        return error_response(400, r["error"])
                     if "error" in r or not js_truthy(r["value"]) or r["value"] <= 0:
                         return error_response(400, "Input tyres (kg) must be more than 0")
                     data["input_tyres"] = r["value"]
@@ -259,8 +269,11 @@ def make_router(prefix: str) -> APIRouter:
                 fields = [f for f in UPDATABLE if f in data]
                 execute(conn, f"UPDATE batches SET {', '.join(f + ' = ?' for f in fields)} WHERE id = ?",
                         [data[f] for f in fields] + [batch_id])
+                stock.check(PRODUCTS)  # not tyres: batches may be logged before the receipt (dashboard alert)
                 batch = _read(conn, batch_id)
             return api_response({"success": True, "data": batch, "warnings": plausibility_warnings(batch or {})})
+        except StockTaken as err:
+            return error_response(409, str(err))
         except Exception:
             log.exception("Update batch error")
             return error_response(500, "Unable to update batch")
@@ -269,10 +282,14 @@ def make_router(prefix: str) -> APIRouter:
     def delete_batch(batch_id: str, _: CurrentUser = Depends(require_admin)):
         try:
             with transaction() as conn:
+                stock = StockGuard(conn)
                 affected = execute(conn, "DELETE FROM batches WHERE id = ?", [batch_id])["affectedRows"]
+                stock.check(PRODUCTS)
             if affected == 0:
                 return error_response(404, "Batch not found")
             return api_response({"success": True, "message": "Batch deleted"})
+        except StockTaken as err:
+            return error_response(409, str(err))
         except Exception:
             log.exception("Delete batch error")
             return error_response(500, "Unable to delete batch")

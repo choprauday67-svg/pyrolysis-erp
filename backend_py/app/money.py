@@ -68,6 +68,16 @@ def round2(value: Any) -> float:
     return from_paise(to_paise(value))
 
 
+def has_two_decimals(value: Any) -> bool:
+    """Whether a number fits a NUMERIC(…,2) column unchanged. Binary noise is not a third
+    decimal: 0.1 + 0.2 = 0.30000000000000004 counts as 0.3."""
+    n = js_number(value)
+    if not math.isfinite(n):
+        return False
+    hundredths = _to_precision_15(n * 100)
+    return hundredths == math.floor(hundredths)
+
+
 def percent_of_paise(paise: float, rate_percent: Any) -> float:
     return _or_zero(_round_half_away((paise * js_number(rate_percent)) / 100))
 

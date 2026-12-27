@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { COMPANY, COMPANY_STATE_CODE, GST_STATES, GSTIN_RE } from "@/lib/company";
-import { dateShort, inr, toNum } from "@/lib/format";
+import { dateShort, inr, toNum, twoDecimals } from "@/lib/format";
 import type { Booking, Rate } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { errText, Field, Input, Select, Spinner, Textarea, useToast } from "./kit";
@@ -59,6 +59,7 @@ export function PlaceOrderView() {
     const e: Record<string, string> = {};
     if (!selected) e.product = "Choose a product";
     if (!(q > 0) || !Number.isFinite(q)) e.quantity = "Enter a quantity above 0";
+    else if (!twoDecimals(q)) e.quantity = "Use at most 2 decimal places";
     if (g && !GSTIN_RE.test(g)) e.gstin = "GSTIN must be 15 characters, e.g. 23ABCDE1234F1Z5";
     if (g && GSTIN_RE.test(g) && g.slice(0, 2) !== state) e.state = "This GSTIN belongs to a different state";
     setErrors(e);
@@ -134,7 +135,7 @@ export function PlaceOrderView() {
               {errors.product && <p className="mt-2 text-sm text-down">{errors.product}</p>}
               <div className="mt-4 grid gap-4 sm:grid-cols-2">
                 <Field label={`Quantity (${UNIT_LABEL(selected?.product_type ?? "")})`} error={errors.quantity}>
-                  {(p) => <Input {...p} type="number" inputMode="decimal" min="0" step="any" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="e.g. 1000" />}
+                  {(p) => <Input {...p} type="number" inputMode="decimal" min="0" step="0.01" value={quantity} onChange={(e) => setQuantity(e.target.value)} placeholder="e.g. 1000" />}
                 </Field>
                 <Field label="Delivery address" hint="Or “Plant gate pickup”.">
                   {(p) => <Input {...p} value={delivery} onChange={(e) => setDelivery(e.target.value)} maxLength={500} placeholder="e.g. Industrial Area, Malanpur" />}

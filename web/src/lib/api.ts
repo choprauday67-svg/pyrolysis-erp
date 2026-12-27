@@ -18,8 +18,11 @@ export interface SessionUser {
 
 export class ApiError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** The whole JSON answer, for errors that carry more than a message. */
+  readonly data: unknown;
+  constructor(status: number, message: string, data: unknown = null) {
     super(message);
+    this.data = data;
     this.name = "ApiError";
     this.status = status;
   }
@@ -101,7 +104,7 @@ export async function api<T>(path: string, { method = "GET", body, auth = true, 
     expiredHandler?.();
   }
   if (!res.ok) {
-    throw new ApiError(res.status, messageOf(data) ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, messageOf(data) ?? `Request failed (${res.status})`, data);
   }
   return data as T;
 }

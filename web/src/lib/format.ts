@@ -44,3 +44,6 @@ export function initials(name: string): string {
 }
 
 export { toNum };
+
+/** The server stores quantities and rates with 2 decimals and refuses more (0.1 + 0.2 counts as 0.3). */
+export const twoDecimals = (n: number) => Number.isInteger(Number((n * 100).toPrecision(15)));

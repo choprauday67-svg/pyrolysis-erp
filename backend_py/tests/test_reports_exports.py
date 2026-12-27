@@ -29,7 +29,7 @@ from app.routers import reports as reports_router
 from app.xlsx_values import formula_values, save_with_values
 
 NOW = dt.datetime(2026, 12, 18, 9, 0, tzinfo=dt.timezone.utc)
-COMPANY = {"COMPANY_NAME": "HARIT MANGAL BIO FUELS", "COMPANY_GST": "23AAAAA0000A1Z5",
+COMPANY = {"COMPANY_NAME": "DEMO PYROLYSIS FUELS", "COMPANY_GST": "23AAAAA0000A1Z5",
            "COMPANY_ADDRESS": "Plot 1, Industrial Area, Ward No. 1, Tehsil Example, Gwalior\nMadhya Pradesh, 474001"}
 EXTRA_SCHEMA = """;
 CREATE TABLE expenses (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount NUMERIC NOT NULL,
@@ -88,7 +88,7 @@ class GstRegisterPdf(unittest.TestCase):
         text = pdf_text(body)
         for bad in ("GMT", "Coordinated Universal Time", "¹", "23AAACH7400M1ZZ", "Antri"):
             self.assertNotIn(bad, text)
-        for good in ("HARIT MANGAL BIO FUELS", "GSTIN: 23AAAAA0000A1Z5", "GST Sales Register",
+        for good in ("DEMO PYROLYSIS FUELS", "GSTIN: 23AAAAA0000A1Z5", "GST Sales Register",
                      "Period: 01-12-2026 to 18-12-2026", "17-12-2026", "Unregistered", "Rajasthan (08)",
                      "Madhya Pradesh (23)", "₹ 3,34,000.00", "3,94,120.00", "Total (4 invoices)", "Cancelled",
                      "Rate-wise summary", "18%", "28030010", "72044900", "27101990", "Page 1 of 2"):

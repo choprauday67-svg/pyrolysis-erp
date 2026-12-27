@@ -53,11 +53,11 @@ from ..db import connection, transaction
 from ..invoice_numbering import next_invoice_number
 from ..jsonutil import (UNDEFINED, api_response, error_response, js_date, js_get, js_number, js_string, js_trim,
                         js_truthy)
-from ..money import gst_breakdown, round2, sum_money, to_paise
+from ..money import gst_breakdown, has_two_decimals, round2, sum_money, to_paise
 from ..sqlcompat import execute
 from ..pdf import data as pdf_data
 from ..pdf.invoice import generate_invoice_pdf
-from ..validation import clean_text
+from ..validation import clean_text, too_many_decimals
 
 log = logging.getLogger("pyrolysis.invoices")
 router = APIRouter(prefix="/api/invoices")
@@ -318,6 +318,9 @@ def _validate_items(items: Any) -> list[str]:
             errors.append(f"Item {n}: quantity must be 0 or more")
         if not math.isfinite(r) or r < 0 or r > MAX_AMOUNT:
             errors.append(f"Item {n}: rate must be 0 or more")
+        for value, label in ((q, "quantity"), (r, "rate")):
+            if 0 < value <= MAX_AMOUNT and not has_two_decimals(value):
+                errors.append(f"Item {n}: {too_many_decimals(label)}")
         if not math.isfinite(t) or t < 0 or t > MAX_AMOUNT:
             errors.append(f"Item {n}: taxable amount must be 0 or more")
         tax = js_get(item, "tax_percent")
@@ -648,6 +651,9 @@ def update_invoice(invoice_id: str, request: Request, user: CurrentUser = Depend
             return _conflict("This invoice is cancelled and can no longer be changed.", invoice)
 
         body = _body_dict(request)
+        if not js_truthy(body.get("payment_status", UNDEFINED)):
+            # Audit M1: the 'Pending' default is for new invoices. Here it un-paid a Paid one and issued a draft.
+            return error_response(400, f"Payment status is required (this invoice is {invoice['payment_status']})")
         prepared = _prepare(body)
         if "status" in prepared:
             return error_response(prepared["status"], prepared["message"])

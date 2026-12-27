@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from .jsonutil import UNDEFINED, _JS_WS, js_length, js_string, js_trim
+from .money import has_two_decimals
 
 MIN_PASSWORD_LENGTH = 10
 MAX_PASSWORD_LENGTH = 128
@@ -57,8 +58,10 @@ def is_valid_payment_reference(ref: Any) -> bool:
 MAX_LEDGER_AMOUNT = 9_999_999_999
 
 
-def read_amount(raw: Any, *, field: str, allow_zero: bool = False) -> tuple[float | None, str | None]:
-    """(value, error): a finite number > 0 (or ≥ 0 with allow_zero), at most MAX_LEDGER_AMOUNT."""
+def read_amount(raw: Any, *, field: str, allow_zero: bool = False,
+                two_decimals: bool = False) -> tuple[float | None, str | None]:
+    """(value, error): a finite number > 0 (or ≥ 0 with allow_zero), at most MAX_LEDGER_AMOUNT,
+    and with two_decimals none that the database would round."""
     if raw is UNDEFINED or raw is None or raw == "":
         return None, f"{field} is required"
     if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
@@ -73,7 +76,14 @@ def read_amount(raw: Any, *, field: str, allow_zero: bool = False) -> tuple[floa
         return None, f"{field} must be {'0 or more' if allow_zero else 'greater than 0'}"
     if n > MAX_LEDGER_AMOUNT:
         return None, f"{field} is too large"
+    if two_decimals and not has_two_decimals(n):
+        return None, too_many_decimals(field)
     return n, None
+
+
+def too_many_decimals(field: str) -> str:
+    """Quantities are stored with 2 decimals; more digits would be priced or checked but not kept."""
+    return f"{field} can have at most 2 decimal places"
 
 
 def check_date(raw: Any, *, field: str = "Date") -> str | None:

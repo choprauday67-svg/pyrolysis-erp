@@ -14,6 +14,8 @@ Rules (unchanged):
     every existing session of that user.
   • An admin cannot remove their own Admin role, deactivate or delete
     themselves.
+  • Changes to accounts run one at a time (advisory lock 'user_admin'), and whoever makes one must
+    still be an active Admin by then, so two Admins can't remove each other: one always remains.
   • Users with orders or verified payments can't be deleted (409, H6).
   • Passwords are never returned.
 """
@@ -26,7 +28,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 
 from ..auth import CurrentUser, normalize_role, require_admin
-from ..db import connection, transaction
+from ..db import advisory_lock, connection, transaction
 from ..jsonutil import UNDEFINED, api_response, error_response, js_get, js_number, js_string, js_trim, js_truthy
 from ..security import hash_password
 from ..sqlcompat import execute, sqlstate
@@ -45,6 +47,22 @@ USER_COLUMNS = "id, name, email, role, COALESCE(is_active, 1) AS is_active, crea
 def _get_by_id(conn, user_id: Any):
     rows = execute(conn, f"SELECT {USER_COLUMNS} FROM users WHERE id = ?", [user_id])
     return rows[0] if rows else None
+
+
+class NoLongerAdmin(Exception):
+    """The acting Admin was demoted, deactivated or deleted while this request waited."""
+
+
+def _lock_accounts(conn, admin: CurrentUser) -> None:
+    """Call before reading the account to change: what is read then stays true until commit."""
+    advisory_lock(conn, "user_admin")
+    actor = _get_by_id(conn, admin.id)
+    if actor is None or normalize_role(actor["role"]) != "Admin" or not js_truthy(actor["is_active"]):
+        raise NoLongerAdmin()
+
+
+def _no_longer_admin():
+    return error_response(403, "Your administrator access was just removed, so this change was not made.")
 
 
 def _find_by_email(conn, email: Any):
@@ -132,6 +150,7 @@ def update_user(user_id: str, request: Request, admin: CurrentUser = Depends(req
     try:
         target_id = js_number(user_id)
         with transaction() as conn:
+            _lock_accounts(conn, admin)
             existing = _get_by_id(conn, target_id)
             if existing is None:
                 return error_response(404, "User not found")
@@ -192,6 +211,8 @@ def update_user(user_id: str, request: Request, admin: CurrentUser = Depends(req
                         [final_name, final_email, new_role, active_flag, bump, target_id])
             updated = _get_by_id(conn, target_id)
         return api_response({"success": True, "message": "User updated successfully", "user": updated})
+    except NoLongerAdmin:
+        return _no_longer_admin()
     except Exception:
         log.exception("Error updating user")
         return error_response(500, "Server error while updating user")
@@ -202,6 +223,7 @@ def toggle_user_status(user_id: str, request: Request, admin: CurrentUser = Depe
     try:
         target_id = js_number(user_id)
         with transaction() as conn:
+            _lock_accounts(conn, admin)
             existing = _get_by_id(conn, target_id)
             if existing is None:
                 return error_response(404, "User not found")
@@ -218,6 +240,8 @@ def toggle_user_status(user_id: str, request: Request, admin: CurrentUser = Depe
             updated = _get_by_id(conn, target_id)
         word = "activated" if new_status else "deactivated"
         return api_response({"success": True, "message": f"User account {word} successfully", "user": updated})
+    except NoLongerAdmin:
+        return _no_longer_admin()
     except Exception:
         log.exception("Error updating user status")
         return error_response(500, "Server error while updating user status")
@@ -230,6 +254,7 @@ def delete_user(user_id: str, admin: CurrentUser = Depends(require_admin)):
         if admin.id == target_id:
             return error_response(400, "Cannot delete your own administrator account.")
         with transaction() as conn:
+            _lock_accounts(conn, admin)
             if _get_by_id(conn, target_id) is None:
                 return error_response(404, "User not found")
             # Phase 3 / H6: users with business history are deactivated, not deleted.
@@ -245,6 +270,8 @@ def delete_user(user_id: str, admin: CurrentUser = Depends(require_admin)):
                                            "Deactivate the account instead.")
             execute(conn, "DELETE FROM users WHERE id = ?", [target_id])
         return api_response({"success": True, "message": "User deleted successfully"})
+    except NoLongerAdmin:
+        return _no_longer_admin()
     except Exception as err:
         if sqlstate(err) == "23503":
             return error_response(409, "This user has records that depend on the account, so it can't be deleted. "

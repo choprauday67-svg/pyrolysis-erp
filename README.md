@@ -19,7 +19,7 @@ sign-in; [run it locally with sample data](#try-it-with-sample-data) to look aro
 | **Database** | PostgreSQL (Neon), 23 tables |
 | **Documents** | ReportLab (PDF), openpyxl (Excel) |
 | **Security** | JWT, bcrypt, role-based access, sign-in throttling, enforced CSP |
-| **Delivery** | Vercel, Docker, GitHub Actions, 91 backend tests |
+| **Delivery** | Vercel, Docker, GitHub Actions, 131 backend tests |
 
 ## Architecture
 
@@ -85,8 +85,22 @@ invoice numbers must stay unique and sequential, and stock must not be sold twic
 - **Compare-and-set:** status changes use `UPDATE ... WHERE status = <expected>`.
   If someone else got there first, no row changes and the API answers `409 Conflict`.
 
+A later audit hardened this further, with a failing test written before each fix:
+
+- **Concurrency:** batches, sales, receipts and accounts are read only after taking
+  their lock, so an out-of-date save can't undo someone else's change, and two
+  Admins can't remove each other.
+- **Stock:** output that was already sold can't be edited away, and stock is compared
+  in whole hundredths, so the exact remainder can be sold.
+- **Payments:** a bank reference reused on another order needs a confirmed reason, and
+  an order cancelled before its payment was checked can still be settled.
+
+The races were also run with parallel requests on a local PostgreSQL 17, before and
+after the fixes. That check is separate from the automated tests.
+
 Code: [`invoice_numbering.py`](backend_py/app/invoice_numbering.py),
 [`bookings.py`](backend_py/app/routers/bookings.py),
+[`stock.py`](backend_py/app/stock.py),
 [`db.py`](backend_py/app/db.py)
 
 ### 2. No floating-point rounding errors in money
@@ -113,8 +127,8 @@ moved to FastAPI, then React and TypeScript, one router at a time.
   and date behaviour.
 - Later, intentional API changes are recorded in
   [`KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md).
-- 91 automated tests now guard the business rules: payroll, invoicing, refunds,
-  permissions, and PDF and Excel output.
+- 131 automated tests now guard the business rules: payroll, invoicing, refunds,
+  stock, permissions, and PDF and Excel output.
 
 Details: [`FASTAPI_MIGRATION.md`](docs/FASTAPI_MIGRATION.md)
 
@@ -193,7 +207,7 @@ instead of `apply_schema.py`.
 From `backend_py`:
 
 ```bat
-.venv\Scripts\python -m unittest tests.test_audit_fixes tests.test_invoice_pdf tests.test_payroll tests.test_reports_exports
+.venv\Scripts\python -m unittest tests.test_audit_fixes tests.test_hardening_phase1 tests.test_invoice_pdf tests.test_payroll tests.test_reports_exports
 ```
 
 The tests need no database or secrets: every real connection is blocked and they

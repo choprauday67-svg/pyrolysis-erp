@@ -30,8 +30,9 @@ from fastapi import APIRouter, Depends, Request
 from ..auth import CurrentUser, require_admin, require_roles
 from ..db import advisory_lock, connection, transaction
 from ..jsonutil import UNDEFINED, api_response, error_response, js_get, js_number, js_string, js_truthy
+from ..money import round2
 from ..sqlcompat import JsError, error_text, execute
-from ..stock import current_stock
+from ..stock import current_stock, is_short
 from ..validation import check_date, read_amount
 
 log = logging.getLogger("pyrolysis.sales")
@@ -56,7 +57,7 @@ def _check_values(product_type: Any = UNDEFINED, quantity: Any = UNDEFINED, pric
     if product_type is not UNDEFINED and not (isinstance(product_type, str) and product_type in STOCK_KEY):
         return f"Product must be one of: {', '.join(STOCK_KEY)}"
     if quantity is not UNDEFINED:
-        _, err = read_amount(quantity, field="Quantity")
+        _, err = read_amount(quantity, field="Quantity", two_decimals=True)
         if err:
             return err
     if price is not UNDEFINED:
@@ -72,8 +73,8 @@ def _stock_short(conn, product_type: str, quantity: Any, credit: float = 0.0) ->
     advisory_lock(conn, "stock")
     key = STOCK_KEY[product_type]
     v = current_stock(conn).get(key, 0)
-    available = js_number(v if js_truthy(v) else 0) + credit
-    if available < js_number(quantity):
+    available = round2(js_number(v if js_truthy(v) else 0) + credit)
+    if is_short(available, quantity):
         return (f"Insufficient stock: {js_string(available)} available for {product_type}, "
                 f"{js_string(js_number(quantity))} requested")
     return None
@@ -160,6 +161,7 @@ def create_sale(request: Request, user: CurrentUser = Depends(require_admin)):
 def update_sale(sale_id: str, request: Request, user: CurrentUser = Depends(require_admin)):
     try:
         with transaction() as conn:
+            advisory_lock(conn, "stock")  # before reading: fields not sent keep the values read here
             existing = _read(conn, sale_id)
             if existing is None:
                 return error_response(404, "Sale record not found")
@@ -204,6 +206,7 @@ def update_sale(sale_id: str, request: Request, user: CurrentUser = Depends(requ
 def delete_sale(sale_id: str, _: CurrentUser = Depends(require_admin)):
     try:
         with transaction() as conn:
+            advisory_lock(conn, "stock")
             existing = _read(conn, sale_id)
             if existing is not None and js_truthy(existing.get("booking_id")):
                 return error_response(409, ORDER_ROW_MESSAGE)
