@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    container_name: pyrolysis_erp_app
+    restart: unless-stopped
+    ports:
+      - "5000:5000"
+    environment:
+      # PostgreSQL (Neon) is the only supported database.
+      - DATABASE_URL=${DATABASE_URL:?Set DATABASE_URL to a PostgreSQL / Neon connection string before starting}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET (at least 32 random characters) before starting}
+      - NODE_ENV=production
