@@ -22,10 +22,10 @@ was used) and unused helpers. Fixed, each with a test that failed before unless 
 Open, not changed:
 
 - A Netlify site is also connected to the repository and publishes the whole repo as static
-  files. `/frontend/*` was reachable there (without an API, so not usable) until this branch is merged. Nothing in the
+  files. Nothing in the
   repo configures it; disconnect it in Netlify if it isn't needed.
 - A deduction or deferral can be recorded for a future month, though a future month can't be approved.
-- ~~`/demo/corbel` (template demo) is public in Production~~ *(removed 2026-12-27, not yet deployed).* `web/public/assets/logo.png` is unused in the code but public.
+- ~~`/demo/corbel` (template demo) is public in Production~~ *(removed 2026-12-27, not yet deployed).*
 - Routes the new UI doesn't call (`/api/suppliers`, `/api/market-trends`, `/api/settings/limits|prices|bulk`) are kept
   as part of the API contract.
 

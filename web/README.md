@@ -3,7 +3,7 @@
 The new frontend: React 19 + Vite + TypeScript + Tailwind CSS v4, with the
 shadcn project structure. It talks to the unchanged FastAPI API (`/api/...`)
 and reuses the old frontend's session storage (`localStorage.token`,
-`authToken`, `user`), so both UIs can run side by side during the move.
+`authToken`, `user`).
 
 It is **the served frontend** since the Phase 6 switch-over: FastAPI serves
 `web/dist` (`STATIC_ROOT`), the Docker image builds it in a Node stage, and
@@ -47,7 +47,7 @@ src/
     media.ts             Unsplash photos used on the public site
     types.ts             response shapes of the endpoints used
     format.ts, utils.ts  ₹ formatting (en-IN), cn()
-public/assets/           founder photos (PNG + WebP), logo, logo-mark (cropped emblem)
+public/assets/           founder photos (PNG + WebP), logo-mark (cropped emblem)
 mock/api-mock.ts         dev-only mock API
 ```
 

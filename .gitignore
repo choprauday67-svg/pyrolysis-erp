@@ -27,7 +27,6 @@ build/
 *.sqlite-journal
 
 # Debug / Temporary output files
-backend/tests/*.pdf
 test-invoice.pdf
 *.pdf.tmp
 
