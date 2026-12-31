@@ -189,7 +189,7 @@ Admin list/retry), L1 (attempt recorded before the check), L2 (bad stored hash
 → 401), L3 (non-numeric `…_id` → 400), L4 (CSV/xlsx formula neutralising;
 payroll PDF text escaped), L5 (query strings guarded), L6
 (`create_admin.py --promote-existing`), L7 (Python 3.12 via `.python-version`
-and the `Dockerfile`), L8 (CLAUDE.md / README). H2 and M9 need production
+and the `Dockerfile`), L8 (README). H2 and M9 need production
 access (below).
 
 Final release pass (2026-12-07, also uncommitted): manual invoices no longer
@@ -250,8 +250,7 @@ sideways, labelled account menu). Data cleanup plan: `docs/DATA_CLEANUP_PLAN.md`
 
 ### Preview blockers (before a Vercel preview is trusted)
 
-1. (Updated 2026-12-07) `vercel.json` now sets `outputDirectory: web/dist`;
-   see CLAUDE.md "Deployment" for what was verified on Preview. Still to
+1. (Updated 2026-12-07) `vercel.json` now sets `outputDirectory: web/dist`. Still to
    confirm on the final Preview: Python 3.12 runtime, function bundle size /
    cold start, and no CSP violations now that the policy is enforced.
 2. The preview must use the `staging-phase0` connection string, never
@@ -302,8 +301,7 @@ sideways, labelled account menu). Data cleanup plan: `docs/DATA_CLEANUP_PLAN.md`
 - 500s that expose database messages (expenses, inventory, sales, market
   trends); duplicate GSTIN → 500 instead of 409.
 - Order lists without paging; JS bundle over 500 kB (code splitting).
-- ~~Remove the unserved classic `frontend/`~~ *(removed 2026-12-22; its old
-  hard-coded bank details stay readable in the Git history).*
+- ~~Remove the unserved classic `frontend/`~~ *(removed 2026-12-22).*
 - Month filters on timestamp columns use UTC (see "Open: later phases").
 
 ## Phase 5: FastAPI migration (complete; final audit pending)
